@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Comparar IRRF entre duas planilhas (CPF + Matrícula)</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net"/>
+  <style>
+    :root { --bg:#0b1020; --card:#111830; --muted:#9fb0c0; --text:#e8eef6; --accent:#6ea8fe; }
+    html,body{margin:0; padding:0; background:var(--bg); color:var(--text); font-family:Inter,system-ui,Arial;}
+    .wrap{max-width:1100px; margin:24px auto; padding:24px;}
+    .card{background:var(--card); border-radius:16px; padding:20px; box-shadow:0 10px 30px rgba(0,0,0,.3)}
+    h1{font-size:22px; margin:0 0 12px}
+    p{color:var(--muted)}
+    .row{display:grid; gap:14px; grid-template-columns:1fr;}
+    @media(min-width:800px){ .row{grid-template-columns:1fr 1fr;} }
+    label{display:block; font-size:14px; margin-bottom:6px; color:#cfe0f3}
+    input[type="file"], select, button, input[type="text"]{width:100%; padding:10px 12px; border-radius:12px; border:1px solid #2a375a; background:#0e1429; color:var(--text)}
+    button{cursor:pointer; border:none; background:linear-gradient(180deg,#7bb0ff,#5288ff); color:white; font-weight:600}
+    button.secondary{background:#1b274a}
+    .actions{display:flex; gap:10px; flex-wrap:wrap}
+    table{width:100%; border-collapse:collapse; margin-top:16px}
+    th,td{padding:10px 8px; border-bottom:1px solid #25325a; text-align:left}
+    th{position:sticky; top:0; background:#0f1731; z-index:1}
+    .ok{color:#83f28f}
+    .warn{color:#ffdf6b}
+    .err{color:#ff9a9a}
+    .pill{display:inline-block; padding:2px 8px; border-radius:999px; background:#1a2547; color:#cfe0f3; font-size:12px}
+    .footer{margin-top:10px; color:#93a7c3}
+    .grid-3{display:grid; grid-template-columns:1fr; gap:12px}
+    @media(min-width:900px){ .grid-3{grid-template-columns:1fr 1fr 1fr} }
+    .note{font-size:13px; color:#b9c7d8}
+    .hidden{display:none}
+  </style>
+  <!-- SheetJS (XLSX) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.19.3/dist/xlsx.full.min.js"></script>
+  <!-- PapaParse (CSV) -->
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Comparar IRRF entre duas planilhas</h1>
+      <p>Faz o comparativo por <strong>CPF</strong> + <strong>Matrícula</strong> e calcula a diferença de valores. Aceita <strong>CSV</strong> e <strong>Excel (.xlsx)</strong>, tudo 100% no seu navegador.</p>
+      <div class="row">
+        <div>
+          <label>Planilha 1 (CSV ou XLSX)</label>
+          <input type="file" id="file1" accept=".csv,.xlsx,.xls"/>
+        </div>
+        <div>
+          <label>Planilha 2 (CSV ou XLSX)</label>
+          <input type="file" id="file2" accept=".csv,.xlsx,.xls"/>
+        </div>
+      </div>
+
+      <div class="grid-3" style="margin-top:12px">
+        <div>
+          <label>Nome/índice da coluna de CPF <span class="pill">auto: numero_cpf / cpf</span></label>
+          <input id="cpfCol" placeholder="Ex.: numero_cpf ou 6 (índice 1-based)"/>
+        </div>
+        <div>
+          <label>Nome/índice da coluna de Matrícula <span class="pill">auto: matricula</span></label>
+          <input id="matCol" placeholder="Ex.: matricula ou 7 (índice 1-based)"/>
+        </div>
+        <div>
+          <label>Coluna do Valor (IRRF) <span class="pill">auto: valor | ou índice 12</span></label>
+          <input id="valCol" placeholder="Ex.: valor ou 12 (índice 1-based)"/>
+        </div>
+      </div>
+
+      <div class="actions" style="margin-top:14px">
+        <button id="btnProcess">Processar</button>
+        <button id="btnExport" class="secondary" disabled>Exportar XLSX</button>
+        <span id="status" class="note"></span>
+      </div>
+
+      <div id="preview" class="hidden">
+        <h2 style="margin-top:18px">Resultado</h2>
+        <div class="note">Colunas: <code>numero_cpf</code>, <code>matricula</code>, <code>valor_plan1</code>, <code>valor_plan2</code>, <code>diferenca</code></div>
+        <table id="table"></table>
+        <div class="footer">Linhas: <span id="rowsCount">0</span></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const $ = (s)=>document.querySelector(s);
+  const statusEl = $('#status');
+  const tableEl = $('#table');
+  const previewEl = $('#preview');
+  const rowsCountEl = $('#rowsCount');
+  let resultRows = [];
+
+  function normalizeName(s){
+    if(s==null) return '';
+    return String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9_]+/g,'').trim();
+  }
+  function toNumber(v){
+    if(v==null) return 0;
+    let s = String(v).trim();
+    if(s==="") return 0;
+    // trata formatos 1.234,56 e 1234.56
+    const hasComma = /,/.test(s);
+    const hasDot = /\./.test(s);
+    if(hasComma && hasDot){
+      // assume ponto como milhar e vírgula como decimal
+      s = s.replace(/\./g,'').replace(',', '.');
+    } else if(hasComma && !hasDot){
+      // só vírgula -> decimal
+      s = s.replace(',', '.');
+    }
+    const n = Number(s);
+    return isFinite(n) ? n : 0;
+  }
+  function readFile(file){
+    return new Promise((resolve,reject)=>{
+      const ext = file.name.split('.').pop().toLowerCase();
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Falha ao ler arquivo'));
+      if(ext === 'csv'){
+        Papa.parse(file, { header:true, skipEmptyLines:true, complete: (res)=>resolve(res.data), error:reject });
+      } else { // xlsx/xls
+        reader.onload = (e)=>{
+          const data = new Uint8Array(e.target.result);
+          const wb = XLSX.read(data, {type:'array'});
+          const ws = wb.Sheets[wb.SheetNames[0]];
+          const rows = XLSX.utils.sheet_to_json(ws, {defval:""});
+          resolve(rows);
+        };
+        reader.readAsArrayBuffer(file);
+      }
+    });
+  }
+  function findColumnName(headers, userValue, fallbackNames=[], fallbackIndex1){
+    // userValue pode ser nome OU índice (1-based)
+    if(userValue){
+      const asNum = Number(userValue);
+      if(Number.isInteger(asNum) && asNum>0 && asNum<=headers.length){
+        return headers[asNum-1];
+      }
+      // nome informado
+      const norm = normalizeName(userValue);
+      const byName = headers.find(h => normalizeName(h)===norm);
+      if(byName) return byName;
+    }
+    // tentar pelos fallbacks por nome
+    for(const n of fallbackNames){
+      const hit = headers.find(h => normalizeName(h)===normalizeName(n));
+      if(hit) return hit;
+    }
+    // por índice padrão (1-based)
+    if(fallbackIndex1 && fallbackIndex1>=1 && fallbackIndex1<=headers.length){
+      return headers[fallbackIndex1-1];
+    }
+    return null;
+  }
+  function groupSum(rows, cpfCol, matCol, valCol){
+    const agg = new Map();
+    for(const r of rows){
+      const cpf = (r[cpfCol]??'').toString().trim();
+      const mat = (r[matCol]??'').toString().trim();
+      if(!cpf || !mat) continue;
+      const key = cpf+'|'+mat;
+      const val = toNumber(r[valCol]);
+      const prev = agg.get(key) || 0;
+      agg.set(key, prev + val);
+    }
+    return agg;
+  }
+  function renderTable(rows){
+    const headers = ['numero_cpf','matricula','valor_plan1','valor_plan2','diferenca'];
+    let html = '<thead><tr>' + headers.map(h=>`<th>${h}</th>`).join('') + '</tr></thead><tbody>';
+    const fmt = (n)=> (typeof n==='number') ? n.toLocaleString('pt-BR', {minimumFractionDigits:2, maximumFractionDigits:2}) : n;
+    for(const r of rows){
+      html += `<tr>
+        <td>${r.numero_cpf}</td>
+        <td>${r.matricula}</td>
+        <td>${fmt(r.valor_plan1)}</td>
+        <td>${fmt(r.valor_plan2)}</td>
+        <td>${fmt(r.diferenca)}</td>
+      </tr>`;
+    }
+    html += '</tbody>';
+    tableEl.innerHTML = html;
+    rowsCountEl.textContent = rows.length;
+    previewEl.classList.remove('hidden');
+    $('#btnExport').disabled = rows.length===0;
+  }
+  function exportXLSX(rows){
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'comparativo');
+    XLSX.writeFile(wb, 'comparativo_irrf.xlsx');
+  }
+
+  async function process(){
+    try{
+      statusEl.textContent = 'Lendo arquivos...';
+      const f1 = $('#file1').files[0];
+      const f2 = $('#file2').files[0];
+      if(!f1 || !f2) throw new Error('Selecione as duas planilhas.');
+      const [rows1, rows2] = await Promise.all([readFile(f1), readFile(f2)]);
+      if(!rows1.length || !rows2.length) throw new Error('Arquivos sem dados.');
+
+      // headers
+      const headers1 = Object.keys(rows1[0]||{});
+      const headers2 = Object.keys(rows2[0]||{});
+
+      // descobrir colunas
+      const cpfCol = findColumnName(headers1, $('#cpfCol').value, ['numero_cpf','cpf']);
+      const cpfCol2 = findColumnName(headers2, $('#cpfCol').value, ['numero_cpf','cpf']);
+      const matCol = findColumnName(headers1, $('#matCol').value, ['matricula']);
+      const matCol2 = findColumnName(headers2, $('#matCol').value, ['matricula']);
+      const valCol = findColumnName(headers1, $('#valCol').value, ['valor','irrf'], 12);
+      const valCol2 = findColumnName(headers2, $('#valCol').value, ['valor','irrf'], 12);
+
+      if(!cpfCol || !cpfCol2) throw new Error('Não consegui identificar a coluna de CPF. Informe o nome ou índice.');
+      if(!matCol || !matCol2) throw new Error('Não consegui identificar a coluna de Matrícula. Informe o nome ou índice.');
+      if(!valCol || !valCol2) throw new Error('Não consegui identificar a coluna de Valor (IRRF). Informe o nome ou índice.');
+
+      statusEl.textContent = 'Agrupando e somando por CPF+Matrícula...';
+      const g1 = groupSum(rows1, cpfCol, matCol, valCol);
+      const g2 = groupSum(rows2, cpfCol2, matCol2, valCol2);
+
+      statusEl.textContent = 'Combinando resultados...';
+      const keys = new Set([...g1.keys(), ...g2.keys()]);
+      const out = [];
+      for(const k of keys){
+        const [cpf,mat] = k.split('|');
+        const v1 = g1.get(k) || 0;
+        const v2 = g2.get(k) || 0;
+        out.push({ numero_cpf: cpf, matricula: mat, valor_plan1: v1, valor_plan2: v2, diferenca: v1 - v2 });
+      }
+
+      // ordenar por maior diferença absoluta
+      out.sort((a,b)=> Math.abs(b.diferenca) - Math.abs(a.diferenca));
+      resultRows = out;
+      renderTable(out);
+      statusEl.textContent = 'Pronto. Você pode exportar o XLSX.';
+    }catch(err){
+      console.error(err);
+      statusEl.textContent = 'Erro: ' + err.message;
+      previewEl.classList.add('hidden');
+      $('#btnExport').disabled = true;
+    }
+  }
+
+  $('#btnProcess').addEventListener('click', process);
+  $('#btnExport').addEventListener('click', ()=> exportXLSX(resultRows));
+</script>
+</body>
+</html>
